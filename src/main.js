@@ -859,9 +859,12 @@ function handleAction(action, data) {
 
 function toLogical(event) {
   const rect = canvas.getBoundingClientRect();
+  // view.scale/ox/oy are in device pixels; pointer events are CSS pixels.
+  const px = (event.clientX - rect.left) * (canvas.width / rect.width);
+  const py = (event.clientY - rect.top) * (canvas.height / rect.height);
   return {
-    x: (event.clientX - rect.left - view.ox) / view.scale,
-    y: (event.clientY - rect.top - view.oy) / view.scale,
+    x: (px - view.ox) / view.scale,
+    y: (py - view.oy) / view.scale,
   };
 }
 
