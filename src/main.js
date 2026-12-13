@@ -9,8 +9,12 @@
 import { CARDS, CARD_BY_ID, ENEMIES, RELICS, TONICS, EVENTS, startingDeck, rewardPool } from './data.js';
 import { generateMap, reachableFrom } from './map.js';
 import { Rng, seedFromUrl, shotFromUrl } from './rng.js';
-import { drawGame, cardCost, cardFx, cardDef, W, H } from './render.js';
+import { drawGame, cardCost, cardFx, cardDef, handCardPos, W, H } from './render.js';
 import { ensureAudio, toggleMute, isMuted, sfx } from './audio.js';
+import {
+  makeFx, updateFx, sparks, motes, bubbles, shards, confetti, goldDust,
+  ring, slash, explosion, flyCard,
+} from './fx.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -48,6 +52,7 @@ function freshGame(seed) {
     deckViewList: null,
     floaters: [],
     particles: [],
+    fx: makeFx(),
     run: {
       seed,
       hp: 72,
@@ -84,14 +89,8 @@ function floater(x, y, text, color, size) {
 }
 
 function burst(x, y, color, count) {
-  for (let i = 0; i < (count || 14); i++) {
-    const a = Math.random() * Math.PI * 2;
-    const sp = 40 + Math.random() * 160;
-    game.particles.push({
-      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60,
-      r: 2 + Math.random() * 4, color, life: 0.7, maxLife: 0.7,
-    });
-  }
+  sparks(game.fx, x, y, color, count || 14, 240);
+  shards(game.fx, x, y, color, Math.ceil((count || 14) / 2));
 }
 
 function enemySlotX(index, count) {
@@ -265,6 +264,16 @@ function startCombat(kind) {
     bannerT: kind === 'battle' ? 0 : 1.6,
   };
   game.screen = 'combat';
+  if (kind === 'boss') {
+    game.fx.bossIntro = 1.9;
+    game.fx.bossName = '🗿 The Atlas Warden';
+    game.fx.shake = 0.7;
+    ring(game.fx, 880, 420, '#ffb703', 300, 10);
+    sparks(game.fx, 880, 360, '#ffd166', 40, 380);
+  } else if (kind === 'elite') {
+    ring(game.fx, 880, 360, '#c9a0ff', 200, 8);
+    motes(game.fx, 880, 380, '#c9a0ff', 22, 90);
+  }
   if (hasRelic('tideledger')) game.combat.energy += 1;
   startPlayerTurn(true);
   announce(`Combat: ${enemies.map((e) => e.name).join(', ')}.`);
@@ -318,12 +327,19 @@ function hurtPlayer(amount, ignoresBlock) {
     const absorbed = Math.min(c.playerBlock, dmg);
     c.playerBlock -= absorbed;
     dmg -= absorbed;
-    if (absorbed > 0) floater(238, 300, `🛡 ${absorbed}`, '#a8dadc', 24);
+    if (absorbed > 0) {
+      floater(238, 300, `🛡 ${absorbed}`, '#a8dadc', 24);
+      sparks(game.fx, 330, 320, '#7fd4ff', 12, 200);
+      ring(game.fx, 244, 296, '#7fd4ff', 120, 5);
+    }
   }
   if (dmg > 0) {
     game.run.hp -= dmg;
     floater(238, 262, `-${dmg}`, '#ff6b6b', 34);
-    burst(238, 320, '#ff6b6b', 10);
+    burst(238, 320, '#ff6b6b', 12);
+    slash(game.fx, 250, 320, '#ffb3ab', 88);
+    game.fx.flash = Math.min(1, game.fx.flash + 0.55 + dmg * 0.02);
+    game.fx.shake = Math.min(1, game.fx.shake + 0.35 + dmg * 0.02);
     sfx.hurt();
   }
   if (game.run.hp <= 0) {
@@ -345,19 +361,29 @@ function hurtEnemy(enemy, index, amount, opts) {
     const absorbed = Math.min(enemy.block, dmg);
     enemy.block -= absorbed;
     dmg -= absorbed;
-    if (absorbed > 0) floater(enemySlotX(index, game.combat.enemies.length), 250, `🛡 ${absorbed}`, '#a8dadc', 22);
+    if (absorbed > 0) {
+      floater(enemySlotX(index, game.combat.enemies.length), 250, `🛡 ${absorbed}`, '#a8dadc', 22);
+      sparks(game.fx, enemySlotX(index, game.combat.enemies.length), 300, '#7fd4ff', 12, 200);
+      ring(game.fx, enemySlotX(index, game.combat.enemies.length), 294, '#7fd4ff', 105, 5);
+    }
   }
   enemy.hp -= dmg;
   enemy.flash = 0.18;
   enemy.shake = 1;
   const x = enemySlotX(index, game.combat.enemies.length);
   floater(x + (Math.random() * 40 - 20), 236, dmg > 0 ? `-${dmg}` : '0', o.color || '#ffd166', 34);
-  burst(x, 310, enemy.tint, 12);
+  if (dmg > 0) {
+    slash(game.fx, x, 300, o.color || '#ffffff', 92 + Math.min(50, dmg * 2));
+    sparks(game.fx, x, 310, enemy.tint, 14, 280);
+    if (dmg >= 14) explosion(game.fx, x, 300, '#ffb703', dmg >= 24);
+    else game.fx.shake = Math.min(1, game.fx.shake + 0.16 + dmg * 0.012);
+  }
   if (enemy.hp <= 0 && !enemy.counted) {
     enemy.counted = true;
     game.run.kills += 1;
     floater(x, 190, '💀 Sunk!', '#ffffff', 30);
-    burst(x, 300, '#ffffff', 26);
+    explosion(game.fx, x, 300, enemy.tint, true);
+    bubbles(game.fx, x, 340, '#a8dadc', 18, 70);
     sfx.death();
   }
   return dmg;
@@ -376,6 +402,10 @@ function checkCombatEnd() {
   if (c.kind === 'boss') {
     game.score = computeScore(true);
     game.screen = 'victory';
+    game.fx.victoryT = 0;
+    for (let i = 0; i < 5; i++) confetti(game.fx, W);
+    goldDust(game.fx, W / 2, 240, 60);
+    ring(game.fx, W / 2, 320, '#ffd166', 420, 10);
     sfx.victory();
     announce('Victory! The atlas is whole again.');
     return true;
@@ -436,12 +466,22 @@ function playCard(index, targetIndex) {
     sfx.click();
     return;
   }
+  const handPos = handCardPos(c.hand.length, index);
   c.energy -= cost;
   c.cardsPlayedThisTurn += 1;
   c.hand.splice(index, 1);
   c.selected = null;
   sfx.card();
   floater(640, 430, def.glyph, '#ffffff', 44);
+  // the card itself flies to its target, trailing light in its type colour
+  const typeColor = def.type === 'attack' ? '#ff9e6b' : def.type === 'power' ? '#c9a0ff' : '#7fe8d8';
+  const flyTargetX = fx.all ? 880
+    : (needsTarget || fx.brine || fx.exposed || fx.shaken) && targetIndex !== undefined
+      ? enemySlotX(targetIndex, c.enemies.length)
+      : 250;
+  const flyTargetY = flyTargetX === 250 ? 310 : 300;
+  flyCard(game.fx, inst, handPos.x, handPos.y - 40, flyTargetX, flyTargetY, typeColor);
+  motes(game.fx, handPos.x, handPos.y - 60, typeColor, 8, 40);
 
   const targets = fx.all
     ? c.enemies.map((e, i) => [e, i]).filter(([e]) => e.hp > 0)
@@ -461,30 +501,73 @@ function playCard(index, targetIndex) {
       }
       if (hasRelic('krakenink') && enemy.hp > 0) enemy.brine += 1;
     }
+    if (fx.all) {
+      // a wave of force rolling across the whole enemy line
+      ring(game.fx, 880, 330, '#ffb703', 330, 10);
+      sparks(game.fx, 880, 330, '#ffd166', 30, 420);
+      game.fx.shake = Math.min(1, game.fx.shake + 0.5);
+    }
     sfx.attack();
   }
-  for (const [enemy] of targets) {
+  for (const [enemy, i] of targets) {
     if (enemy.hp <= 0) continue;
-    if (fx.brine) { enemy.brine += fx.brine; sfx.poison(); }
-    if (fx.exposed) enemy.exposed += fx.exposed;
-    if (fx.shaken) enemy.shaken += fx.shaken;
+    const tx = enemySlotX(i, c.enemies.length);
+    if (fx.brine) {
+      enemy.brine += fx.brine;
+      bubbles(game.fx, tx, 320, '#06d6a0', 16, 56);
+      motes(game.fx, tx, 300, '#06d6a0', 8, 44);
+      sfx.poison();
+    }
+    if (fx.exposed) {
+      enemy.exposed += fx.exposed;
+      ring(game.fx, tx, 292, '#ef476f', 108, 5);
+      sparks(game.fx, tx, 292, '#ef476f', 10, 190);
+    }
+    if (fx.shaken) {
+      enemy.shaken += fx.shaken;
+      motes(game.fx, tx, 250, '#ffd166', 10, 40);
+    }
   }
   if (fx.block) {
     c.playerBlock += fx.block + c.guard;
     floater(238, 300, `🛡 +${fx.block + c.guard}`, '#a8dadc', 26);
+    ring(game.fx, 244, 296, '#7fd4ff', 165, 7);
+    bubbles(game.fx, 244, 330, '#7fd4ff', 14, 90);
     sfx.block();
   }
-  if (fx.draw) drawCards(fx.draw);
-  if (fx.energy) { c.energy += fx.energy; sfx.energy(); }
-  if (fx.heal) { heal(fx.heal); floater(238, 262, `+${fx.heal} ❤`, '#57cc99', 28); sfx.heal(); }
-  if (fx.gold) { gainGold(fx.gold); sfx.coin(); }
-  if (fx.might) c.might += fx.might;
-  if (fx.guard) c.guard += fx.guard;
-  if (fx.thorns) c.thorns += fx.thorns;
+  if (fx.draw) {
+    drawCards(fx.draw);
+    motes(game.fx, 230, 560, '#a8dadc', 10, 34);
+  }
+  if (fx.energy) {
+    c.energy += fx.energy;
+    motes(game.fx, 118, 612, '#ffd166', 18, 30);
+    ring(game.fx, 118, 612, '#ffb703', 74, 6);
+    sfx.energy();
+  }
+  if (fx.heal) {
+    heal(fx.heal);
+    floater(238, 262, `+${fx.heal} ❤`, '#57cc99', 28);
+    motes(game.fx, 250, 350, '#57cc99', 26, 70);
+    ring(game.fx, 250, 330, '#57cc99', 130, 6);
+    sfx.heal();
+  }
+  if (fx.gold) {
+    gainGold(fx.gold);
+    goldDust(game.fx, 300, 60, 26);
+    sfx.coin();
+  }
+  if (fx.might) { c.might += fx.might; sparks(game.fx, 250, 300, '#e4572e', 16, 220); }
+  if (fx.guard) { c.guard += fx.guard; bubbles(game.fx, 250, 320, '#4cc9f0', 12, 60); }
+  if (fx.thorns) { c.thorns += fx.thorns; shards(game.fx, 250, 330, '#57cc99', 14); }
   if (fx.power) {
     c.powers.push({ rule: fx.rule || def.id, amount: fx.ruleAmount || 0 });
     c.banner = `${def.glyph} ${def.name}`;
     c.bannerT = 1.1;
+    ring(game.fx, 250, 320, '#c9a0ff', 190, 8);
+    ring(game.fx, 250, 320, '#ffd166', 130, 6);
+    motes(game.fx, 250, 380, '#c9a0ff', 30, 80);
+    goldDust(game.fx, 250, 300, 16);
   }
   if (fx.exhaust || fx.power) c.exhaustPile.push(inst);
   else c.discardPile.push(inst);
@@ -539,19 +622,36 @@ async function endTurn() {
     const x = enemySlotX(i, c.enemies.length);
     floater(x, 196, `${enemy.intentIcon} ${enemy.intentLabel}`, '#ffffff', 24);
     await wait(360);
-    if (move.blk) { enemy.block += move.blk; sfx.block(); }
-    if (move.buf) { enemy.might += move.buf; floater(x, 250, `💪 +${move.buf}`, '#e4572e', 26); }
+    if (move.blk) {
+      enemy.block += move.blk;
+      ring(game.fx, x, 294, '#7fd4ff', 120, 6);
+      bubbles(game.fx, x, 330, '#7fd4ff', 12, 70);
+      sfx.block();
+    }
+    if (move.buf) {
+      enemy.might += move.buf;
+      floater(x, 250, `💪 +${move.buf}`, '#e4572e', 26);
+      sparks(game.fx, x, 310, '#e4572e', 18, 240);
+      ring(game.fx, x, 320, '#e4572e', 130, 6);
+    }
     if (move.heal) {
       enemy.hp = Math.min(enemy.maxHp, enemy.hp + move.heal);
       floater(x, 250, `+${move.heal} 💚`, '#57cc99', 26);
+      motes(game.fx, x, 360, '#57cc99', 22, 60);
       sfx.heal();
     }
-    if (move.deb) c.playerShaken += move.deb;
-    if (move.brine) { c.playerBrine += move.brine; sfx.poison(); }
+    if (move.deb) { c.playerShaken += move.deb; motes(game.fx, 250, 240, '#ffd166', 12, 50); }
+    if (move.brine) {
+      c.playerBrine += move.brine;
+      bubbles(game.fx, 250, 330, '#06d6a0', 16, 70);
+      sfx.poison();
+    }
     if (move.atk) {
       let dmg = move.atk + enemy.might;
       if (enemy.shaken > 0) dmg = Math.floor(dmg * 0.75);
       for (let hit = 0; hit < (move.hits || 1); hit++) {
+        enemy.lunge = 1;
+        await wait(150);
         hurtPlayer(dmg);
         sfx.hit();
         if (c.thorns > 0 && enemy.hp > 0) hurtEnemy(enemy, i, c.thorns, { raw: true, color: '#57cc99' });
@@ -871,6 +971,8 @@ function setupShot(shot) {
       ],
     };
     game.screen = 'reward';
+    goldDust(game.fx, 680, 360, 42);
+    motes(game.fx, 680, 460, '#ffd166', 16, 220);
     return;
   }
   // combat and boss shots share a dressed-up fight
@@ -915,6 +1017,18 @@ function setupShot(shot) {
   floater(boss ? 880 : 760, 232, '-14', '#ffd166', 38);
   floater(150, 252, '🛡 +11', '#a8dadc', 26);
   burst(boss ? 880 : 760, 310, '#ffd166', 18);
+  // freeze a mid-action moment: slash landing, ring rolling out, a card
+  // still in flight toward its target
+  const hitX = boss ? 880 : 760;
+  slash(game.fx, hitX, 300, '#ffffff', 118);
+  slash(game.fx, hitX + 26, 330, '#ffd166', 92);
+  for (const s of game.fx.slashes) s.life = 0.17;
+  ring(game.fx, hitX, 310, '#ffb703', 150, 8);
+  for (const r of game.fx.rings) { r.r = 96; r.life = 0.3; }
+  sparks(game.fx, hitX, 300, '#ffd166', 26, 320);
+  motes(game.fx, 250, 360, '#7fe8d8', 12, 80);
+  flyCard(game.fx, { id: 'broadside', upgraded: false }, 560, 520, hitX, 300, '#ff9e6b');
+  for (const f of game.fx.flyers) f.t = 0.38;
 }
 
 // ---------- loop ----------
@@ -937,15 +1051,35 @@ function frame(now) {
   if (!game.frozen) {
     for (const f of game.floaters) { f.y -= 42 * dt; f.life -= dt; }
     game.floaters = game.floaters.filter((f) => f.life > 0);
-    for (const p of game.particles) {
-      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.life -= dt;
+    updateFx(game.fx, dt);
+    // ambient life: sea motes drifting up, brine fizzing, victory confetti
+    if (Math.random() < dt * 7) {
+      motes(game.fx, Math.random() * W, 470 + Math.random() * 200, '#9fd8e8', 1, 6);
     }
-    game.particles = game.particles.filter((p) => p.life > 0);
+    if (game.screen === 'combat' && game.combat) {
+      game.combat.enemies.forEach((e, i) => {
+        if (e.hp > 0 && e.brine > 0 && Math.random() < dt * 9) {
+          bubbles(game.fx, enemySlotX(i, game.combat.enemies.length), 360, '#06d6a0', 1, 46);
+        }
+      });
+      if (game.combat.playerBrine > 0 && Math.random() < dt * 7) {
+        bubbles(game.fx, 250, 380, '#06d6a0', 1, 70);
+      }
+    }
+    if (game.screen === 'victory') {
+      game.fx.victoryT += dt;
+      if (game.fx.victoryT < 6 && Math.random() < dt * 9) confetti(game.fx, W);
+      if (Math.random() < dt * 5) goldDust(game.fx, W / 2, 300, 3);
+    }
+    if (game.screen === 'reward' && Math.random() < dt * 4) {
+      goldDust(game.fx, 680, 420, 2);
+    }
     if (game.combat) {
       if (game.combat.bannerT > 0) game.combat.bannerT -= dt;
       for (const e of game.combat.enemies) {
         if (e.flash > 0) e.flash -= dt;
         if (e.shake > 0) e.shake = Math.max(0, e.shake - dt * 3);
+        if (e.lunge > 0) e.lunge = Math.max(0, e.lunge - dt * 2.6);
       }
     }
     if (game.infoT > 0) {
